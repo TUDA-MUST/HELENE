@@ -29,7 +29,7 @@ echo "source ~/ros_ws/devel/setup.bash" >> ~/.bashrc
 Afterwards clone this repo:
 ```
 $ cd src
-$ git clone https://github.com/felixherbst/helene_hardware
+$ git clone https://github.com/TUDA-MUST/HELENE
 ```
 Then compile everything:
 ```
