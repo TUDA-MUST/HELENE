@@ -74,6 +74,7 @@ class helene_helper:
 
     #Set speed
     def set_speed_scaler(self, speed):
+        """Sets each movement after the command to the given speed. Value is a float between 0 and 1, where 1 is 100% of Helenes maximum speed. 0.5 therefore is 50% of Helenes maximum speed."""
         global globalVelocityScaling
         globalVelocityScaling = speed
         self.move_group.set_max_velocity_scaling_factor(speed)
@@ -90,9 +91,11 @@ class helene_helper:
         self.pub_reserved.publish(reserved)
     #Set reserved Uint8
     def set_led_blue(self, led_blue):
+        """value can be an integer between 0 and 255, turns on the blue LED of Helene. 0 turns the LED off, while 128 turns them on 50% and 255 on 100%"""
         self.led_blue.publish(led_blue)
     #Set reserved Uint8
     def set_led_green(self, led_green):
+        """value can be an integer between 0 and 255, turns on the green LED of Helene. 0 turns the LED off, while 128 turns them on 50% and 255 on 100%"""
         self.led_green.publish(led_green)
 
     #send new position
@@ -108,81 +111,169 @@ class helene_helper:
         #current_pose = self.move_group.get_current_pose().pose
         #return [current_pose.orientation.x, current_pose.orientation.y, current_pose.orientation.z, current_pose.orientation.w]
         return [self.pose_goal.orientation.x, self.pose_goal.orientation.y,  self.pose_goal.orientation.z,  self.pose_goal.orientation.w]
+    
+    def __parse_frame__(self, frame, default_euler=None):
+        length = len(frame)
+        if length == 3:
+            if default_euler is None:
+                default_euler = (pi, -pi/2, 0)
+            frame = frame + list(default_euler)
+            length = 6
+        if length == 6:
+            # Euler
+            x, y, z, a_r, a_p, a_y = frame
+            quat = quaternion_from_euler(a_r, a_p, a_y)
+        elif length == 7:
+            # Quaternion direkt
+            x, y, z, qx, qy, qz, qw = frame
+            quat = (qx, qy, qz, qw)
+        else:
+            raise ValueError("Dimension of Input Frame is wrong")
+        return x, y, z, quat
 
-    #Set absolute position
-    def move_ptp_abs_pos(self, x, y, z, a_r, a_p, a_y):
+    #Goto absolute position
+    #def move_ptp_abs_pos(self, x, y, z, a_r, a_p, a_y):
+    def move_ptp_abs(self, Frame_Input):
+        """let helene move ptp to a given frame. Frame_Input is referenced to the base coordinate system and is absolute. 
+        The units used are metres and radians.
+        The correct orientation for probing is *(pi,-pi/2,0)"""
+        try:
+            x, y, z, quat = self.__parse_frame__(
+                Frame_Input,
+                default_euler=(pi, -pi/2, 0)
+            )
+        except ValueError as e:
+            print(e)
+            return
+
         self.pose_goal.position.x = x
         self.pose_goal.position.y = y
         self.pose_goal.position.z = z
-        self.pose_goal.orientation = geometry_msgs.msg.Quaternion(*quaternion_from_euler(a_r, a_p, a_y))
+        self.pose_goal.orientation = geometry_msgs.msg.Quaternion(*quat)
         self.move_group.set_pose_target(self.pose_goal)
         self.__position_go__()
 
     #Set relative position
     #FIX THIS - Not sure with Quaternion
-    def move_ptp_rel_pos(self, x, y, z, ar_r, ar_p, ar_y):
+    def move_ptp_rel(self, Frame_Rel_Input):
+        try:
+            x, y, z, quat_rel = self.__parse_frame__(Frame_Rel_Input, (0, 0, 0))
+        except ValueError as e:
+            print(e)
+            return
+
         self.pose_goal = self.move_group.get_current_pose().pose
+
         self.pose_goal.position.x += x
         self.pose_goal.position.y += y
         self.pose_goal.position.z += z
-        self.pose_goal.orientation = geometry_msgs.msg.Quaternion(*(quaternion_multiply(quaternion_from_euler(ar_r, ar_p, ar_y), self.__get_last_goal_quaterion__())))
+
+        quat_current = self.__get_last_goal_quaterion__()
+        quat_new = quaternion_multiply(quat_rel, quat_current)
+
+        self.pose_goal.orientation = geometry_msgs.msg.Quaternion(*quat_new)
+
         self.move_group.set_pose_target(self.pose_goal)
         self.__position_go__()
 
     #Set relative position and drive cartesian to it
     #FIX THIS - Not sure with Quaternion
-    def move_lin_rel_pos(self, x, y, z, ar_r, ar_p, ar_y):
+    def move_lin_rel(self, Frame_Rel_Input):
+        try:
+            x, y, z, quat_rel = self.__parse_frame__(Frame_Rel_Input, (0, 0, 0))
+        except ValueError as e:
+            print(e)
+            return
+
         self.pose_goal = self.move_group.get_current_pose().pose
+
         self.pose_goal.position.x += x
         self.pose_goal.position.y += y
         self.pose_goal.position.z += z
-        self.pose_goal.orientation = geometry_msgs.msg.Quaternion(*(quaternion_multiply(quaternion_from_euler(ar_r, ar_p, ar_y), self.__get_last_goal_quaterion__())))
-        #self.move_group.set_pose_target(self.pose_goal)
+
+        quat_current = self.__get_last_goal_quaterion__()
+        quat_new = quaternion_multiply(quat_current, quat_rel)
+
+        self.pose_goal.orientation = geometry_msgs.msg.Quaternion(*quat_new)
+
         waypoints = []
-        waypoints.append(copy.deepcopy(self.pose_goal)) #Need to deepcopy that!     
-        (plan, fraction) = self.move_group.compute_cartesian_path(waypoints, 0.01, 0.0, path_constraints = self.cartesian_constraints)  # waypoints to follow  # eef_step  # jump_threshold
-        plan = self.move_group.retime_trajectory(self.move_group.get_current_state(),plan,globalVelocityScaling)
+        waypoints.append(copy.deepcopy(self.pose_goal))
+
+        (plan, fraction) = self.move_group.compute_cartesian_path(
+            waypoints,
+            0.01,
+            True,
+            self.cartesian_constraints
+        )
+
+        plan = self.move_group.retime_trajectory(
+            self.move_group.get_current_state(),
+            plan,
+            globalVelocityScaling
+        )
+
         if fraction < 0.2:
             print("Trajectory solution seems bad. Are you trying to drive through a singularity? I WONT drive Cartesian to the destination.")
             self.move_group.set_pose_target(self.pose_goal)
             self.__position_go__()
         else:
-            #Show
             display_trajectory = moveit_msgs.msg.DisplayTrajectory()
             display_trajectory.trajectory_start = self.robot.get_current_state()
             display_trajectory.trajectory.append(plan)
-            # Publish
+
             self.display_trajectory_publisher.publish(display_trajectory)
-            #Execute
             self.move_group.execute(plan, wait=True)
 
 
     #Set cartesian pos
-    def move_lin_abs_pos(self, raw_waypoint):
-        waypoints = []
-        current_pose = self.move_group.get_current_pose().pose
-        current_or = self.__get_last_goal_quaterion__()
-        curpoint = [current_pose.position.x,current_pose.position.y,current_pose.position.z, current_or]
-        waypoints.append(curpoint)
-        self.pose_goal.position.x = raw_waypoint[0]
-        self.pose_goal.position.y = raw_waypoint[1]
-        self.pose_goal.position.z = raw_waypoint[2]
-        self.pose_goal.orientation = geometry_msgs.msg.Quaternion(*quaternion_from_euler(raw_waypoint[3], raw_waypoint[4], raw_waypoint[5]))
-        waypoints.append(copy.deepcopy(self.pose_goal)) #Need to deepcopy that!            
+    def move_lin_abs(self, Frame_Input):
+        """let helene move lin to a given frame. Frame_Input is referenced to the base coordinate system and is absolute. This must not be used near singularities"""
+        try:
+            x, y, z, quat = self.__parse_frame__(
+                Frame_Input,
+                default_euler=(pi, -pi/2, 0)
+            )
+        except ValueError as e:
+            print(e)
+            return
 
-        (plan, fraction) = self.move_group.compute_cartesian_path(waypoints, 0.01, 0.0, path_constraints = self.cartesian_constraints)  # waypoints to follow  # eef_step  # jump_threshold
-        plan = self.move_group.retime_trajectory(self.move_group.get_current_state(),plan,globalVelocityScaling)
-        #Show
-        display_trajectory = moveit_msgs.msg.DisplayTrajectory()
-        display_trajectory.trajectory_start = self.robot.get_current_state()
-        display_trajectory.trajectory.append(plan)
-        # Publish
-        self.display_trajectory_publisher.publish(display_trajectory)
-        #Execute
-        self.move_group.execute(plan, wait=True)
+        self.pose_goal = self.move_group.get_current_pose().pose
+
+        self.pose_goal.position.x = x
+        self.pose_goal.position.y = y
+        self.pose_goal.position.z = z
+        self.pose_goal.orientation = geometry_msgs.msg.Quaternion(*quat)
+
+        waypoints = []
+        waypoints.append(copy.deepcopy(self.pose_goal))
+
+        (plan, fraction) = self.move_group.compute_cartesian_path(
+            waypoints,
+            0.01,
+            True,
+            self.cartesian_constraints
+        )
+
+        plan = self.move_group.retime_trajectory(
+            self.move_group.get_current_state(),
+            plan,
+            globalVelocityScaling
+        )
+
+        if fraction < 0.2:
+            print("Trajectory solution seems bad. Are you trying to drive through a singularity? I WONT drive Cartesian to the destination.")
+            self.move_group.set_pose_target(self.pose_goal)
+            self.__position_go__()
+        else:
+            display_trajectory = moveit_msgs.msg.DisplayTrajectory()
+            display_trajectory.trajectory_start = self.robot.get_current_state()
+            display_trajectory.trajectory.append(plan)
+
+            self.display_trajectory_publisher.publish(display_trajectory)
+            self.move_group.execute(plan, wait=True)
 
     #Set cartesian path
-    def move_lin_path(self, raw_waypoints):
+    def move_lin_abs_path(self, raw_waypoints):
         waypoints = []
         for i in raw_waypoints:
             self.pose_goal.position.x = i[0]
@@ -211,6 +302,7 @@ class helene_helper:
 
     #Return the current actual position. Orientation is given as quaternion! This function currently is somehow a bit fucked. 
     def get_actual_pos(self):
+        """Returns the postition of the robot head"""
         current_pose = self.move_group.get_current_pose().pose
         current_or = [current_pose.orientation.x, current_pose.orientation.y,  current_pose.orientation.z,  current_pose.orientation.w]
         curpoint = [current_pose.position.x,current_pose.position.y,current_pose.position.z, (current_or)]
@@ -219,6 +311,7 @@ class helene_helper:
     #Set home position
     #FIXED FIX THIS - Maybe add correct home position which is currently named straight in urdf
     def move_ptp_home_pos(self):
+        """Helene will move to its home position with a ptp move. Helene will automatically move to this position after being turned on. It is advised to move Helene to the home position at the start and end of a script."""
         self.move_group.set_named_target("home")
         self.__position_go__()
 
